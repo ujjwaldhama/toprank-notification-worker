@@ -202,16 +202,37 @@ async function createRewardSession(request, env) {
 
   const uid = await verifyFirebaseIdToken(idToken, env);
   const accessToken = await getGoogleAccessToken(env);
-  const [user, batch] = await Promise.all([
+  const progressPath = `users/${encodeURIComponent(uid)}/adUnlockProgress/${encodeURIComponent(batchId)}`;
+  const [user, batch, existingProgress] = await Promise.all([
     firestoreGet(`users/${encodeURIComponent(uid)}`, accessToken, env.FIREBASE_PROJECT_ID),
-    firestoreGet(`batches/${encodeURIComponent(batchId)}`, accessToken, env.FIREBASE_PROJECT_ID)
+    firestoreGet(`batches/${encodeURIComponent(batchId)}`, accessToken, env.FIREBASE_PROJECT_ID),
+    firestoreGet(progressPath, accessToken, env.FIREBASE_PROJECT_ID)
   ]);
 
   if (fieldString(user?.fields, "role") !== "student") return json({ error: "Student account required" }, 403);
   if (!batch || batch.fields?.isActive?.booleanValue !== true) return json({ error: "Batch unavailable" }, 404);
 
+  const oldSessionId = fieldString(existingProgress?.fields, "sessionId");
+  if (oldSessionId && fieldString(existingProgress?.fields, "status") === "active") {
+    const oldSession = await firestoreGet(`adRewardSessions/${encodeURIComponent(oldSessionId)}`, accessToken, env.FIREBASE_PROJECT_ID);
+    if (oldSession &&
+        fieldString(oldSession.fields, "uid") === uid &&
+        fieldString(oldSession.fields, "batchId") === batchId &&
+        fieldString(oldSession.fields, "status") === "active" &&
+        fieldDate(oldSession.fields, "expiresAt") > Date.now()) {
+      return json({
+        success: true,
+        sessionId: oldSessionId,
+        batchId,
+        rewardCount: fieldNumber(oldSession.fields, "rewardCount"),
+        expiresAt: fieldDate(oldSession.fields, "expiresAt")
+      });
+    }
+  }
+
   const sessionId = crypto.randomUUID();
   const now = Date.now();
+  const expiresAt = now + SESSION_LIFETIME_MS;
   const path = `adRewardSessions/${sessionId}`;
   const fields = {
     uid: fsString(uid),
@@ -220,18 +241,30 @@ async function createRewardSession(request, env) {
     rewardCount: fsInteger(0),
     status: fsString("active"),
     createdAt: fsTimestamp(now),
-    expiresAt: fsTimestamp(now + SESSION_LIFETIME_MS)
+    expiresAt: fsTimestamp(expiresAt)
   };
-  const result = await fetch(
-    `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/adRewardSessions?documentId=${sessionId}`,
+  const progressFields = {
+    sessionId: fsString(sessionId),
+    rewardCount: fsInteger(0),
+    status: fsString("active"),
+    sessionExpiresAt: fsTimestamp(expiresAt),
+    updatedAt: fsTimestamp(now)
+  };
+  const writes = [
     {
-      method: "POST",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ fields })
+      update: { name: docName(env.FIREBASE_PROJECT_ID, path), fields },
+      currentDocument: { exists: false }
+    },
+    {
+      update: { name: docName(env.FIREBASE_PROJECT_ID, progressPath), fields: progressFields },
+      updateMask: { fieldPaths: Object.keys(progressFields) },
+      currentDocument: existingProgress?.updateTime
+        ? { updateTime: existingProgress.updateTime }
+        : { exists: false }
     }
-  );
-  if (!result.ok) throw new Error("Could not create reward session");
-  return json({ success: true, sessionId, batchId, expiresAt: now + SESSION_LIFETIME_MS });
+  ];
+  await firestoreCommit(writes, accessToken, env.FIREBASE_PROJECT_ID);
+  return json({ success: true, sessionId, batchId, rewardCount: 0, expiresAt });
 }
 
 async function handleRewardCallback(url, env) {
@@ -273,7 +306,11 @@ async function handleRewardCallback(url, env) {
   if (!batch || batch.fields?.isActive?.booleanValue !== true) throw new Error("Batch unavailable");
 
   const accessPath = `users/${encodeURIComponent(uid)}/batchAccess/${encodeURIComponent(batchId)}`;
-  const currentAccess = await firestoreGet(accessPath, accessToken, env.FIREBASE_PROJECT_ID);
+  const progressPath = `users/${encodeURIComponent(uid)}/adUnlockProgress/${encodeURIComponent(batchId)}`;
+  const [currentAccess, progress] = await Promise.all([
+    firestoreGet(accessPath, accessToken, env.FIREBASE_PROJECT_ID),
+    firestoreGet(progressPath, accessToken, env.FIREBASE_PROJECT_ID)
+  ]);
   if (fieldString(currentAccess?.fields, "source") === "admin") {
     // Record the verified transaction without replacing permanent administrator access.
     await firestoreCommit([{
@@ -301,6 +338,14 @@ async function handleRewardCallback(url, env) {
   };
   if (completed) sessionFields.completedAt = fsTimestamp(now);
 
+  if (!progress) throw new Error("Reward progress record missing");
+  const progressFields = {
+    rewardCount: fsInteger(completed ? 6 : count),
+    status: fsString(completed ? "completed" : "active"),
+    updatedAt: fsTimestamp(now)
+  };
+  if (completed) progressFields.completedAt = fsTimestamp(now);
+
   const writes = [
     {
       update: {
@@ -321,6 +366,14 @@ async function handleRewardCallback(url, env) {
       },
       updateMask: { fieldPaths: Object.keys(sessionFields) },
       currentDocument: { updateTime: session.updateTime }
+    },
+    {
+      update: {
+        name: docName(env.FIREBASE_PROJECT_ID, progressPath),
+        fields: progressFields
+      },
+      updateMask: { fieldPaths: Object.keys(progressFields) },
+      currentDocument: { updateTime: progress.updateTime }
     }
   ];
 
