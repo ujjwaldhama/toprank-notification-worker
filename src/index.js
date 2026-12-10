@@ -13,14 +13,21 @@ function response(data, status = 200) {
   });
 }
 
+// FIXED: Supports ArrayBuffer and Uint8Array
 function base64url(data) {
   const bytes = typeof data === "string"
     ? new TextEncoder().encode(data)
-    : data;
+    : new Uint8Array(data);
+
   let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-")
-    .replace(/\//g, "_").replace(/=+$/, "");
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 function pemToBytes(pem) {
@@ -28,23 +35,29 @@ function pemToBytes(pem) {
     .replace(/-----BEGIN PRIVATE KEY-----/g, "")
     .replace(/-----END PRIVATE KEY-----/g, "")
     .replace(/\s/g, "");
+
   const binary = atob(clean);
   return Uint8Array.from(binary, c => c.charCodeAt(0));
 }
 
 async function getGoogleAccessToken(env) {
   const now = Math.floor(Date.now() / 1000);
+
   const header = base64url(JSON.stringify({
-    alg: "RS256", typ: "JWT"
+    alg: "RS256",
+    typ: "JWT"
   }));
+
   const claim = base64url(JSON.stringify({
     iss: env.FIREBASE_CLIENT_EMAIL,
     scope: "https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore",
     aud: "https://oauth2.googleapis.com/token",
-    iat: now, exp: now + 3600
+    iat: now,
+    exp: now + 3600
   }));
 
   const unsigned = `${header}.${claim}`;
+
   const privateKey = await crypto.subtle.importKey(
     "pkcs8",
     pemToBytes(env.FIREBASE_PRIVATE_KEY),
@@ -60,19 +73,29 @@ async function getGoogleAccessToken(env) {
   );
 
   const jwt = `${unsigned}.${base64url(signature)}`;
-  const result = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion: jwt
-    })
-  });
+
+  const result = await fetch(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion: jwt
+      })
+    }
+  );
 
   const data = await result.json();
+
   if (!result.ok || !data.access_token) {
-    throw new Error(`Google token error (${result.status}): ${JSON.stringify(data)}`);
+    throw new Error(
+      `Google token error (${result.status}): ${JSON.stringify(data)}`
+    );
   }
+
   return data.access_token;
 }
 
@@ -87,22 +110,32 @@ async function verifyAdmin(idToken, env) {
   );
 
   const data = await result.json();
+
   if (!result.ok || !data.users?.[0]?.localId) {
-    throw new Error(`Login verification failed (${result.status}): ${JSON.stringify(data)}`);
+    throw new Error(
+      `Login verification failed (${result.status}): ${JSON.stringify(data)}`
+    );
   }
+
   return data.users[0].localId;
 }
 
 async function firestoreGet(path, token, projectId) {
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${path}`;
+  const url =
+    `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${path}`;
+
   const result = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` }
   });
 
   if (result.status === 404) return null;
+
   if (!result.ok) {
-    throw new Error(`Firestore error (${result.status}): ${(await result.text()).slice(0, 800)}`);
+    throw new Error(
+      `Firestore error (${result.status}): ${(await result.text()).slice(0, 800)}`
+    );
   }
+
   return result.json();
 }
 
@@ -111,26 +144,39 @@ async function getStudentTokens(token, projectId) {
   let pageToken = "";
 
   do {
-    let url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users?pageSize=1000`;
-    if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
+    let url =
+      `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users?pageSize=1000`;
+
+    if (pageToken) {
+      url += `&pageToken=${encodeURIComponent(pageToken)}`;
+    }
 
     const result = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` }
     });
 
     if (!result.ok) {
-      throw new Error(`Student records error (${result.status}): ${(await result.text()).slice(0, 800)}`);
+      throw new Error(
+        `Student records error (${result.status}): ${(await result.text()).slice(0, 800)}`
+      );
     }
 
     const data = await result.json();
+
     for (const user of data.documents || []) {
       const fields = user.fields || {};
+
       if (fields.role?.stringValue !== "student") continue;
+
       const saved = fields.fcmTokens?.arrayValue?.values || [];
+
       for (const item of saved) {
-        if (item.stringValue) tokens.add(item.stringValue);
+        if (item.stringValue) {
+          tokens.add(item.stringValue);
+        }
       }
     }
+
     pageToken = data.nextPageToken || "";
   } while (pageToken);
 
@@ -139,8 +185,10 @@ async function getStudentTokens(token, projectId) {
 
 async function sendPush(token, announcement, id, accessToken, projectId) {
   const fields = announcement.fields || {};
+
   const title = fields.title?.stringValue || "TOPRANK";
-  const message = fields.message?.stringValue || "New study content is available.";
+  const message =
+    fields.message?.stringValue || "New study content is available.";
 
   const result = await fetch(
     `https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`,
@@ -153,16 +201,22 @@ async function sendPush(token, announcement, id, accessToken, projectId) {
       body: JSON.stringify({
         message: {
           token,
-          notification: { title, body: message },
+          notification: {
+            title,
+            body: message
+          },
           data: {
             type: "announcement",
             announcementId: id,
-            announcementType: fields.type?.stringValue || "announcement",
+            announcementType:
+              fields.type?.stringValue || "announcement",
             batchId: fields.batchId?.stringValue || ""
           },
           android: {
             priority: "HIGH",
-            notification: { channel_id: "toprank_hourly" }
+            notification: {
+              channel_id: "toprank_hourly"
+            }
           }
         }
       })
@@ -175,6 +229,7 @@ async function sendPush(token, announcement, id, accessToken, projectId) {
       error: `FCM ${result.status}: ${(await result.text()).slice(0, 500)}`
     };
   }
+
   return { success: true };
 }
 
@@ -183,6 +238,7 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, { headers: cors });
     }
+
     if (request.method !== "POST") {
       return response({ error: "POST required" }, 405);
     }
@@ -190,24 +246,35 @@ export default {
     let stage = "starting";
 
     try {
-      if (!env.FIREBASE_PROJECT_ID ||
-          !env.FIREBASE_CLIENT_EMAIL ||
-          !env.FIREBASE_PRIVATE_KEY ||
-          !env.FIREBASE_WEB_API_KEY) {
+      if (
+        !env.FIREBASE_PROJECT_ID ||
+        !env.FIREBASE_CLIENT_EMAIL ||
+        !env.FIREBASE_PRIVATE_KEY ||
+        !env.FIREBASE_WEB_API_KEY
+      ) {
         throw new Error("Required Worker secrets are missing.");
       }
 
       stage = "reading request";
-      const authorization = request.headers.get("Authorization") || "";
-      const idToken = authorization.startsWith("Bearer ")
-        ? authorization.slice(7) : "";
 
-      if (!idToken) return response({ error: "Login token required" }, 401);
+      const authorization =
+        request.headers.get("Authorization") || "";
+
+      const idToken = authorization.startsWith("Bearer ")
+        ? authorization.slice(7)
+        : "";
+
+      if (!idToken) {
+        return response({ error: "Login token required" }, 401);
+      }
 
       const body = await request.json();
       const id = body.announcementId;
 
-      if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,150}$/.test(id)) {
+      if (
+        typeof id !== "string" ||
+        !/^[a-zA-Z0-9_-]{1,150}$/.test(id)
+      ) {
         return response({ error: "Invalid announcement ID" }, 400);
       }
 
@@ -218,9 +285,11 @@ export default {
       const accessToken = await getGoogleAccessToken(env);
 
       stage = "checking admin role";
+
       const user = await firestoreGet(
         `users/${encodeURIComponent(uid)}`,
-        accessToken, env.FIREBASE_PROJECT_ID
+        accessToken,
+        env.FIREBASE_PROJECT_ID
       );
 
       if (user?.fields?.role?.stringValue !== "admin") {
@@ -228,47 +297,71 @@ export default {
       }
 
       stage = "reading announcement";
+
       const announcement = await firestoreGet(
         `announcements/${encodeURIComponent(id)}`,
-        accessToken, env.FIREBASE_PROJECT_ID
+        accessToken,
+        env.FIREBASE_PROJECT_ID
       );
 
-      if (!announcement) return response({ error: "Announcement not found" }, 404);
+      if (!announcement) {
+        return response({ error: "Announcement not found" }, 404);
+      }
 
       const fields = announcement.fields || {};
-      if (fields.createdBy?.stringValue !== uid ||
-          fields.targetRole?.stringValue !== "student" ||
-          !fields.title?.stringValue) {
-        return response({ error: "Announcement verification failed" }, 403);
+
+      if (
+        fields.createdBy?.stringValue !== uid ||
+        fields.targetRole?.stringValue !== "student" ||
+        !fields.title?.stringValue
+      ) {
+        return response(
+          { error: "Announcement verification failed" },
+          403
+        );
       }
 
       stage = "reading student tokens";
+
       const tokens = await getStudentTokens(
-        accessToken, env.FIREBASE_PROJECT_ID
+        accessToken,
+        env.FIREBASE_PROJECT_ID
       );
 
       stage = "sending notifications";
+
       let sent = 0;
       let failed = 0;
       const failureSamples = [];
 
       for (let i = 0; i < tokens.length; i += 20) {
         const batch = tokens.slice(i, i + 20);
-        const results = await Promise.all(batch.map(async token => {
-          try {
-            return await sendPush(
-              token, announcement, id, accessToken,
-              env.FIREBASE_PROJECT_ID
-            );
-          } catch (error) {
-            return { success: false, error: error.message };
-          }
-        }));
+
+        const results = await Promise.all(
+          batch.map(async token => {
+            try {
+              return await sendPush(
+                token,
+                announcement,
+                id,
+                accessToken,
+                env.FIREBASE_PROJECT_ID
+              );
+            } catch (error) {
+              return {
+                success: false,
+                error: error.message
+              };
+            }
+          })
+        );
 
         for (const item of results) {
-          if (item.success) sent++;
-          else {
+          if (item.success) {
+            sent++;
+          } else {
             failed++;
+
             if (failureSamples.length < 5) {
               failureSamples.push(item.error);
             }
@@ -286,6 +379,7 @@ export default {
 
     } catch (error) {
       console.error("TOPRANK PUSH ERROR:", stage, error);
+
       return response({
         success: false,
         stage,
