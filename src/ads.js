@@ -338,7 +338,9 @@ async function handleRewardCallback(url, env) {
   };
   if (completed) sessionFields.completedAt = fsTimestamp(now);
 
-  if (!progress) throw new Error("Reward progress record missing");
+  if (!progress || fieldString(progress.fields, "sessionId") !== sessionId) {
+    throw new Error("Reward progress session mismatch");
+  }
   const progressFields = {
     rewardCount: fsInteger(completed ? 6 : count),
     status: fsString(completed ? "completed" : "active"),
