@@ -1,4 +1,6 @@
 
+import { handleAdsRequest } from "./ads.js";
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
@@ -238,6 +240,9 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, { headers: cors });
     }
+
+    const adsResponse = await handleAdsRequest(request, env);
+    if (adsResponse) return adsResponse;
 
     if (request.method !== "POST") {
       return response({ error: "POST required" }, 405);
