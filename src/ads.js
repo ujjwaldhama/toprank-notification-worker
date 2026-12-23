@@ -29,6 +29,13 @@ let firebaseTokenExpiry = 0;
 // COMMON HELPERS
 // --------------------------------------------------
 
+class InvalidCallbackError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "InvalidCallbackError";
+  }
+}
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -175,7 +182,7 @@ function derSignatureToRaw(der) {
   let offset = 0;
 
   if (der[offset++] !== 0x30) {
-    throw new Error("Invalid AdMob signature format.");
+    throw new InvalidCallbackError("Invalid AdMob signature format.");
   }
 
   let sequenceLength = der[offset++];
@@ -191,7 +198,7 @@ function derSignatureToRaw(der) {
   }
 
   if (der[offset++] !== 0x02) {
-    throw new Error("Invalid signature R value.");
+    throw new InvalidCallbackError("Invalid signature R value.");
   }
 
   const rLength = der[offset++];
@@ -199,7 +206,7 @@ function derSignatureToRaw(der) {
   offset += rLength;
 
   if (der[offset++] !== 0x02) {
-    throw new Error("Invalid signature S value.");
+    throw new InvalidCallbackError("Invalid signature S value.");
   }
 
   const sLength = der[offset++];
@@ -214,7 +221,7 @@ function derSignatureToRaw(der) {
   }
 
   if (r.length > 32 || s.length > 32) {
-    throw new Error("Invalid ECDSA signature length.");
+    throw new InvalidCallbackError("Invalid ECDSA signature length.");
   }
 
   const raw = new Uint8Array(64);
@@ -236,7 +243,7 @@ async function verifyAdmobSignature(url) {
   const signatureIndex = rawQuery.indexOf("&signature=");
 
   if (signatureIndex === -1) {
-    throw new Error("Missing AdMob signature.");
+    throw new InvalidCallbackError("Missing AdMob signature.");
   }
 
   const signedData = rawQuery.substring(0, signatureIndex);
@@ -246,14 +253,14 @@ async function verifyAdmobSignature(url) {
     signatureAndKey.match(/^signature=([^&]+)&key_id=([^&]+)$/);
 
   if (!signatureMatch) {
-    throw new Error("Invalid AdMob signature parameters.");
+    throw new InvalidCallbackError("Invalid AdMob signature parameters.");
   }
 
   const signatureText = signatureMatch[1];
   const keyId = signatureMatch[2];
 
   if (!signatureText || !keyId) {
-    throw new Error("Signature or key ID is missing.");
+    throw new InvalidCallbackError("Signature or key ID is missing.");
   }
 
   let publicKeys = await getGooglePublicKeys();
@@ -267,7 +274,7 @@ async function verifyAdmobSignature(url) {
   }
 
   if (!publicKeyBase64) {
-    throw new Error("AdMob verification key ID was not found.");
+    throw new InvalidCallbackError("AdMob verification key ID was not found.");
   }
 
   const publicKey = await crypto.subtle.importKey(
@@ -295,7 +302,7 @@ async function verifyAdmobSignature(url) {
   );
 
   if (!valid) {
-    throw new Error("AdMob signature verification failed.");
+    throw new InvalidCallbackError("AdMob signature verification failed.");
   }
 
   return true;
@@ -479,26 +486,26 @@ async function processVerifiedReward(params, env) {
   const rewardAmount = Number(params.get("reward_amount") || 0);
 
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(userId)) {
-    throw new Error("Invalid AdMob user ID.");
+    throw new InvalidCallbackError("Invalid AdMob user ID.");
   }
 
   if (!/^[A-Za-z0-9_-]{1,150}$/.test(batchId)) {
-    throw new Error("Invalid batch ID.");
+    throw new InvalidCallbackError("Invalid batch ID.");
   }
 
   if (!/^[a-fA-F0-9]{16,128}$/.test(transactionId)) {
-    throw new Error("Invalid AdMob transaction ID.");
+    throw new InvalidCallbackError("Invalid AdMob transaction ID.");
   }
 
   if (adUnit !== ADMOB_REWARDED_AD_UNIT_ID) {
-    throw new Error("Unexpected rewarded ad unit ID.");
+    throw new InvalidCallbackError("Unexpected rewarded ad unit ID.");
   }
 
   if (
     !Number.isSafeInteger(rewardAmount) ||
     rewardAmount <= 0
   ) {
-    throw new Error("Invalid reward amount.");
+    throw new InvalidCallbackError("Invalid reward amount.");
   }
 
   const projectId = env.FIREBASE_PROJECT_ID;
@@ -523,7 +530,7 @@ async function processVerifiedReward(params, env) {
   );
 
   if (!userDocument.exists) {
-    throw new Error("TOPRANK user does not exist.");
+    throw new InvalidCallbackError("TOPRANK user does not exist.");
   }
 
   const batchDocument = await getFirestoreDocument(
@@ -533,7 +540,7 @@ async function processVerifiedReward(params, env) {
   );
 
   if (!batchDocument.exists) {
-    throw new Error("TOPRANK batch does not exist.");
+    throw new InvalidCallbackError("TOPRANK batch does not exist.");
   }
 
   // Retry Firestore transaction conflicts.
@@ -787,7 +794,7 @@ export async function handleAdsRequest(request, env) {
 
     // A real callback must contain both fields.
     if (!userId || !customData) {
-      throw new Error(
+      throw new InvalidCallbackError(
         "Missing user ID or custom batch ID."
       );
     }
@@ -802,9 +809,18 @@ export async function handleAdsRequest(request, env) {
       error.message
     );
 
+    if (error instanceof InvalidCallbackError) {
+      return json({
+        success: false,
+        error: error.message,
+      }, 400);
+    }
+
+    // Temporary Google/Firebase/Firestore failures should be retried,
+    // rather than acknowledged as permanently invalid callbacks.
     return json({
       success: false,
-      error: error.message || "Reward verification failed.",
-    }, 400);
+      error: "Temporary verification service error. Please retry.",
+    }, 503);
   }
 }
