@@ -13,8 +13,8 @@ const FIREBASE_SCOPE =
 
 const SSV_PATH = "/admob/ssv";
 
-const ADMOB_REWARDED_AD_UNIT_ID =
-  "ca-app-pub-5659609052580285/7270217283";
+// Google SSV sends the numeric ad-unit ID (not the full SDK ad-unit string).
+const ADMOB_REWARDED_AD_UNIT_ID = "7270217283";
 
 const REQUIRED_ADS = 6;
 const ACCESS_HOURS = 6;
